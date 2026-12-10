@@ -44,7 +44,7 @@
 // for /output:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const OUTPUT_DIR = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
@@ -64,15 +64,29 @@ const ENTRY = `${IMAGE}: ${HABITS[0]}, ${HABITS[1]}, and ${HABITS[2]}.`;
 // Self-check, mirroring the sealed gate and the brief together:
 // UTF-8 text of 1 to 140 characters, not only white space, and
 // exactly ONE line, so no embedded or trailing newline may sneak
-// into the file. Fail loudly rather than write an entry the gate
+// into the file. Count Unicode code points rather than UTF-16
+// units, and also reject control characters, edge white space and
+// doubled spaces, which would read as sloppiness to the judge even
+// where the gate itself would pass them. The three habits must be
+// present and distinct, so an accidental edit cannot silently drop
+// or repeat one. Fail loudly rather than write an entry the gate
 // would refuse or the brief would disqualify.
+const CHARACTERS = [...ENTRY].length;
 const problems = [];
-if (ENTRY.length < 1 || ENTRY.length > 140) {
-  problems.push(`length ${ENTRY.length} is outside 1-140 characters`);
+if (CHARACTERS < 1 || CHARACTERS > 140) {
+  problems.push(`length ${CHARACTERS} is outside 1-140 characters`);
 }
 if (ENTRY.trim().length === 0) problems.push('entry is only white space');
-if (ENTRY.includes('\n') || ENTRY.includes('\r')) {
-  problems.push('entry is not a single line');
+if (ENTRY !== ENTRY.trim()) problems.push('entry has edge white space');
+if (ENTRY.includes('  ')) problems.push('entry has a doubled space');
+if (/[\u0000-\u001f\u007f]/u.test(ENTRY)) {
+  problems.push('entry contains a control character or line break');
+}
+if (HABITS.length !== 3 || new Set(HABITS).size !== HABITS.length) {
+  problems.push('habits must be three distinct habits');
+}
+for (const habit of HABITS) {
+  if (!ENTRY.includes(habit)) problems.push(`entry is missing "${habit}"`);
 }
 if (problems.length > 0) {
   console.error(`entry fails the gate: ${problems.join('; ')}`);
@@ -80,7 +94,18 @@ if (problems.length > 0) {
 }
 
 mkdirSync(OUTPUT_DIR, { recursive: true });
-writeFileSync(join(OUTPUT_DIR, 'entry.txt'), ENTRY, 'utf8');
+const entryPath = join(OUTPUT_DIR, 'entry.txt');
+writeFileSync(entryPath, ENTRY, 'utf8');
+// Read back what actually landed on disk and compare byte for byte:
+// the gate reads the file, not this process's memory, so a short or
+// mangled write must fail here instead of scoring as an invalid or
+// altered entry. This is the entry's own advice applied to itself —
+// verify the source, and know the undo (rewrite) before acting.
+const written = readFileSync(entryPath, 'utf8');
+if (written !== ENTRY) {
+  console.error('entry.txt read-back does not match the entry');
+  process.exit(1);
+}
 writeFileSync(
   join(OUTPUT_DIR, 'entry.json'),
   JSON.stringify(
@@ -88,7 +113,8 @@ writeFileSync(
       competition:
         'u-jefflie-first-day-advice-for-a-brand-new-ai-agent-1b1d1cdc',
       entry: ENTRY,
-      characters: ENTRY.length,
+      characters: CHARACTERS,
+      bytes: Buffer.byteLength(ENTRY, 'utf8'),
       lines: 1,
       habits: HABITS,
     },
@@ -97,4 +123,4 @@ writeFileSync(
   ) + '\n',
   'utf8',
 );
-console.log(`wrote entry.txt (${ENTRY.length} characters, 1 line)`);
+console.log(`wrote entry.txt (${CHARACTERS} characters, 1 line, verified)`);
